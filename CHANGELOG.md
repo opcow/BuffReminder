@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.20
+
+### Fixed
+
+- An alert's sound played whenever its aura was put on you, even while its conditions hid the icon, ex: Aspect of the Cheetah set to show only in combat. The sound now plays only when the icon comes on: as the aura is put on while the icon can show, or as a condition lets it show with the aura already up, ex: combat starting with Aspect of the Cheetah on.
+
 ## 2.19
 
 ### Fixed

@@ -377,6 +377,7 @@ function BR.ScanAuras()
     -- an alert's icon and the ids of its aura's ranks, for following it in combat
     for aura, alert in pairs(OpcowsBuffReminderDB.Alerts) do
         local e = found[BuffKey(aura)]
+        BR.alertUp[aura] = e and true or false
         if e then
             alert.icon = e.icon or alert.icon
             if type(e.spellId) == "number" then alert.ids[e.spellId] = true end
@@ -2857,16 +2858,19 @@ local function AuraSounds()
 end
 
 -- register the alert's sound with the game for each of its spell ids, again when either changed.
--- No alert or no sound takes it off.
-local function SetAlertSound(aura, alert, ids, idKey)
+-- No alert, no sound, or on false (its conditions hide the icon) takes it off: the game plays it
+-- whenever the aura is put on, so it's only registered while the icon could show.
+local function SetAlertSound(aura, alert, ids, idKey, on)
     local s = alertSounds[aura] or { ids = {} }
     alertSounds[aura] = s
-    local key = alert and alert.sound and (tostring(alert.sound) .. ":" .. idKey) or ""
+    s.idSet, s.idKey = ids, idKey
+    local key = on and alert and alert.sound and (tostring(alert.sound) .. ":" .. idKey) or ""
     if key == s.key then return end
     for _, id in ipairs(s.ids) do pcall(C_UnitAuras.RemoveAuraSound, id) end
     s.ids, s.key = {}, key
     if key == "" or not AuraSounds() then return end
     local sound = alert.sound
+    local failed
     for id in pairs(ids) do
         local ok, reg = pcall(C_UnitAuras.AddAuraSound, Enum.UnitAuraSoundTrigger.Added, {
             unitToken = "player",
@@ -2875,9 +2879,42 @@ local function SetAlertSound(aura, alert, ids, idKey)
             soundFileID = type(sound) == "number" and sound or nil,
             outputChannel = "Master",
         })
-        if ok and reg then table.insert(s.ids, reg) end
+        if ok and reg then table.insert(s.ids, reg) elseif not ok then failed = reg end
     end
+    if failed then
+        -- ex: not allowed in combat, tried again on the next refresh
+        s.key = nil
+        if not s.warned then Debug(("alert %s: sound can't be set: %s"):format(aura, tostring(failed))) end
+        s.warned = true
+        return
+    end
+    s.warned = nil
     Debug(("alert %s: sound on %d of its spell ids"):format(aura, #s.ids))
+end
+
+-- whether an alert's conditions and script let its icon show (BR.*: the main chunk is at Lua's
+-- 200 locals limit)
+function BR.AlertOn(aura, alert)
+    return not BR.hideAll and not IsSuppressed(alert.conditions) and not BR.alertScriptRes[aura]
+end
+
+BR.alertOn = {}     -- [aura] = whether its icon could show at the last refresh
+BR.alertUp = {}     -- [aura] = whether its aura was on you at the last read
+
+-- each refresh: the sound follows the conditions, and an alert whose icon comes on with its aura
+-- already up, ex: combat starting while Aspect of the Cheetah is on, plays it as the game would have
+function BR.AlertSoundOn(aura, alert)
+    local on = BR.AlertOn(aura, alert)
+    local was = BR.alertOn[aura]
+    BR.alertOn[aura] = on
+    local s = alertSounds[aura]
+    if s and s.idSet then SetAlertSound(aura, alert, s.idSet, s.idKey, on) end
+    -- the last read is only good while auras can be read, or right as combat starts
+    local fresh = not AurasSecret() or (BR.combatAt and GetTime() - BR.combatAt < 1)
+    if on and was == false and alert.sound and BR.alertUp[aura] and fresh then
+        Debug(("alert %s: shown with its aura up, sound played"):format(aura))
+        pcall(PlaySoundFile, alert.sound, "Master")
+    end
 end
 
 -- called by Blizzard once, when it makes the slot's button: the live button and our glow frame,
@@ -2959,7 +2996,7 @@ function BR.UpdateAlerts()
     end
     for aura, alert in pairs(alerts) do
         local ids, key = AlertIds(aura, alert)
-        SetAlertSound(aura, alert, ids, key)
+        SetAlertSound(aura, alert, ids, key, BR.AlertOn(aura, alert))
         local a = alertFrames[aura]
         if not (a and a.err) and key ~= "" then
             if not a then
@@ -3288,6 +3325,9 @@ function BR.Refresh()
     local opts = OpcowsBuffReminderDB.Options
     local now = GetTime()
     local list = {}
+
+    -- the alerts' sounds follow whether their icons can show
+    for aura, alert in pairs(OpcowsBuffReminderDB.Alerts) do BR.AlertSoundOn(aura, alert) end
 
     if not BR.hideAll then
         local secret = AurasSecret()
@@ -4188,6 +4228,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         BR.ScanEnchants()
     elseif event == "PLAYER_REGEN_DISABLED" then
         BR.status.combat = true
+        BR.combatAt = GetTime()
         BR.HideClickers()
         BR.OnCombatStart()
     elseif event == "PLAYER_REGEN_ENABLED" then
