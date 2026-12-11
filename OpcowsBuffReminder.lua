@@ -1239,10 +1239,9 @@ end
 -- Buffs from items, like food, a scroll or an elixir: the item that last gave you a group's buff is
 -- remembered in group.item = { id = item id, buff = the group's buff }, for clicking its icon. As with
 -- enchants nothing says where a buff came from, so an item you used is matched to a buff that shows up
--- soon after: any time within FOOD_MATCH when the item casts the buff's own spell, or for food (its
--- description says you become well fed) since Well Fed comes after eating a while, else within
--- ITEM_MATCH.
-local ITEM_MATCH = 3
+-- soon after, within FOOD_MATCH, when the item gives that buff (see BR.ItemGives): its spell is the
+-- buff's, or for food (its description says you become well fed) the buff is Well Fed, which comes
+-- after eating a while.
 local FOOD_MATCH = 45
 local ITEM_USES = 5
 local itemUses = {}         -- your last items used out of combat, { item, spell, t, food }
@@ -1339,24 +1338,41 @@ function BR.WellFed(name)
     return type(name) == "string" and name:lower():find("well fed") ~= nil
 end
 
+-- a spell's name, nil when unknown
+local function SpellNameOf(id)
+    if not (C_Spell and C_Spell.GetSpellName) then return nil end
+    local ok, n = pcall(C_Spell.GetSpellName, id)
+    if ok and type(n) == "string" and not issecretvalue(n) then return n end
+end
+
+-- whether an item gives a buff, by its spell: the same spell or name (a scroll, elixir or potion), or
+-- food for Well Fed. True, false, or nil when the game hasn't loaded the names yet. Timing alone
+-- isn't enough: before 2.21 a Hearthstone used just before an unrelated buff was remembered for it,
+-- and a click on the icon used the item.
+function BR.ItemGives(item, buff, buffId)
+    local spell = ItemSpellId(item)
+    if not spell then return false end
+    if buffId and spell == buffId then return true end
+    local buffName = type(buff) == "number" and SpellNameOf(buff) or buff
+    local spellName = SpellNameOf(spell)
+    if type(buffName) ~= "string" or not spellName then return nil end
+    if spellName:lower() == buffName:lower() then return true end
+    return FoodSpell(spell) and BR.WellFed(buffName) or false
+end
+
 local function ItemForBuff(buff, e)
     -- someone else's buff (ex: a paladin's blessing) didn't come from your item
     if e.source and not UnitIsUnit(e.source, "player") then return nil end
     local now = GetTime()
-    local function find(test)
-        for i = #itemUses, 1, -1 do
-            local u = itemUses[i]
-            local age = now - u.t
-            if age >= -ENCHANT_EARLY and test(u, age) then return u.item end
+    local id = Num(e.spellId)
+    for i = #itemUses, 1, -1 do
+        local u = itemUses[i]
+        local age = now - u.t
+        if age >= -ENCHANT_EARLY and age <= FOOD_MATCH
+            and BR.ItemGives(u.item, type(e.name) == "string" and e.name or buff, id) then
+            return u.item
         end
     end
-    return find(function(u, age) return age <= FOOD_MATCH and u.spell == e.spellId end)
-        -- food gives Well Fed, nothing else
-        or (BR.WellFed(e.name) and find(function(u, age) return age <= FOOD_MATCH and u.food end) or nil)
-        -- only timing says this one came from the item, so it must be known to be cast by you (a
-        -- stranger's buff has no caster), and not by your own spell
-        or (e.source and not OwnSpellId(buff)
-            and find(function(u, age) return age <= ITEM_MATCH and not u.food end) or nil)
 end
 
 -- ScanAuras, for a group whose buff just showed up or was put on again
@@ -1398,17 +1414,15 @@ function BR.ClickItem(group, list, anyCount)
         or not group.buffs[it.buff] then
         return nil
     end
-    -- before 2.19 food was remembered for any buff that came within 45 s of eating
-    local spell = ItemSpellId(it.id)
-    local buffName = it.buff
-    if type(buffName) == "number" then
-        local ok, n = pcall(C_Spell.GetSpellName, buffName)
-        buffName = ok and type(n) == "string" and not issecretvalue(n) and n or nil
-    end
-    if spell and buffName and FoodSpell(spell) and not BR.WellFed(buffName) then
+    -- before 2.21 an item used just before a buff was remembered for it by timing alone (food
+    -- before 2.19 for any buff within 45 s), ex: a Hearthstone. Forgotten here, and not used while
+    -- the game hasn't loaded the names to check.
+    local gives = BR.ItemGives(it.id, it.buff, type(it.buff) == "number" and it.buff or nil)
+    if gives == false then
         group.item = nil
-        return nil
+        Debug(("%s: forgot item %s, it doesn't give the buff"):format(tostring(it.buff), tostring(it.id)))
     end
+    if not gives then return nil end
     list = list or BR.ClickSpells(group)
     if #list > 0 and group.last ~= it.buff then return nil end
     local count = ItemCount(it.id)

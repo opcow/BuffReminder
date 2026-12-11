@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.21
+
+### Fixed
+
+- An item could be remembered for a buff it doesn't give, and clicking the buff's icon then used it, ex: a Hearthstone used just before an unrelated buff came on. Only timing tied them together. Now an item is remembered only when it gives the buff: its spell is the buff (a scroll, elixir or potion), or it's food and the buff is Well Fed. An item remembered wrongly before is forgotten instead of used.
+
 ## 2.20
 
 ### Fixed
