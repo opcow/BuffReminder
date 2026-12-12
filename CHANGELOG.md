@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.22
+
+### Fixed
+
+- Clicking a weapon enchant icon could eat food. Food, or a potion, used just before an enchant showed up on a weapon was remembered for that hand, even over the imbue you cast. Now only an item that can go on a weapon (a poison, oil or stone) is remembered for a hand, and food, drink, potions, elixirs, flasks, scrolls or bandages remembered wrongly before are forgotten.
+
 ## 2.21
 
 ### Fixed

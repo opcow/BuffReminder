@@ -1169,6 +1169,20 @@ local function BagItemFor(id)
     end
 end
 
+-- consumables that never go on a weapon: potion, elixir, flask, scroll, food and drink, bandage
+local NOT_ON_WEAPON = { [1] = true, [2] = true, [3] = true, [4] = true, [5] = true, [7] = true }
+
+-- whether an item could be what went on a weapon (a poison, oil or stone). Before 2.22 food eaten
+-- just before an enchant showed up was remembered for the hand, and a click on its icon ate it.
+-- True when the game can't say.
+function BR.WeaponItem(item)
+    local get = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
+    if not get then return true end
+    local ok, _, _, _, _, _, class, sub = pcall(get, item)
+    if not ok or issecretvalue(class) or issecretvalue(sub) then return true end
+    return not (class == 0 and NOT_ON_WEAPON[sub])
+end
+
 -- an enchant and a cast close enough together are what you put on that hand
 local function MatchEnchant()
     local now = GetTime()
@@ -1176,7 +1190,10 @@ local function MatchEnchant()
         local match
         for _, kind in ipairs({ "item", "spell" }) do
             local c = enchantCasts[kind]
-            if not match and c and at - c.t >= -ENCHANT_EARLY and at - c.t <= ENCHANT_MATCH then match = c end
+            if not match and c and at - c.t >= -ENCHANT_EARLY and at - c.t <= ENCHANT_MATCH
+                and not (c.item and not BR.WeaponItem(c.item)) then
+                match = c
+            end
         end
         if match then
             OpcowsBuffReminderDB.Enchants[slot].last = { item = match.item, spell = match.spell }
@@ -1562,6 +1579,11 @@ function BR.EnchantAction(slot)
     if not OpcowsBuffReminderDB.Options.clicktocast or eg.click == "off" or type(last) ~= "table" then return nil end
     local name = BR.EnchantLastName(slot)
     if last.item then
+        -- remembered wrongly before 2.22, ex: food: forgotten instead of used
+        if not BR.WeaponItem(last.item) then
+            eg.last = nil
+            return nil
+        end
         local count = (C_Item and C_Item.GetItemCount or GetItemCount)(last.item)
         if issecretvalue(count) or (count or 0) == 0 then return nil end
         return { item = "item:" .. last.item, label = name }
@@ -4132,6 +4154,8 @@ function BR.SanityCheck()
         if type(last) ~= "table" or not (Num(last.item) or Num(last.spell)) then eg.last = nil end
         -- before 2.15 any spellbook spell cast just before an enchant showed up was remembered
         if eg.last and not eg.last.item and not ImbueSpell(eg.last.spell) then eg.last = nil end
+        -- before 2.22 food or a potion used just before an enchant showed up could be remembered
+        if eg.last and eg.last.item and not BR.WeaponItem(eg.last.item) then eg.last = nil end
     end
     -- alerts, new in 2.6
     if type(OpcowsBuffReminderDB.Alerts) ~= "table" then OpcowsBuffReminderDB.Alerts = {} end
