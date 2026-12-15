@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.23
+
+### Fixed
+
+- With a fishing pole in hand, the main-hand enchant icon offered the stone, oil or poison you last put on your weapon, which a fishing pole can't take. A fishing pole now has its own remembered item, the lure you last put on it, and your weapon's comes back when you switch back. A lure remembered for your weapon before is moved to the fishing pole.
+
 ## 2.22
 
 ### Fixed

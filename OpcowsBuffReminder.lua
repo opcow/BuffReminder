@@ -1183,6 +1183,52 @@ function BR.WeaponItem(item)
     return not (class == 0 and NOT_ON_WEAPON[sub])
 end
 
+-- whether a hand holds a fishing pole, which only takes lures (weapon class 2, subclass 20)
+function BR.FishingPole(slot)
+    local inv = slot == "off" and 17 or 16
+    local item = GetInventoryItemID("player", inv)
+    if not item or issecretvalue(item) then return false end
+    local get = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
+    if not get then return false end
+    local ok, _, _, _, _, _, class, sub = pcall(get, item)
+    if not ok or issecretvalue(class) or issecretvalue(sub) then return false end
+    return class == 2 and sub == 20
+end
+
+-- where a hand's remembered item or spell is kept: a fishing pole has its own, its lure, so the
+-- stone or poison for your weapon isn't offered for the pole and comes back when you switch back
+function BR.EnchantKey(slot)
+    BR.MoveLure(slot)
+    return BR.FishingPole(slot) and "fishing" or "last"
+end
+
+-- lures by item id, for when the spell's text hasn't loaded: Shiny Bauble, Nightcrawlers, Bright
+-- Baubles, Aquadynamic Fish Attractor, Aquadynamic Fish Lens, Flesh Eating Worm, Sharpened Fish
+-- Hook, Glow Worm
+local LURES = { [6529] = true, [6530] = true, [6532] = true, [6533] = true, [6811] = true,
+    [7307] = true, [34861] = true, [46006] = true }
+
+-- whether an item is a fishing lure: a known one, or its spell says it goes on a fishing pole
+function BR.LureItem(item)
+    if LURES[item] then return true end
+    local id = ItemSpellId(item)
+    if not (id and C_Spell and C_Spell.GetSpellDescription) then return false end
+    local ok, text = pcall(C_Spell.GetSpellDescription, id)
+    if not ok or type(text) ~= "string" or issecretvalue(text) then return false end
+    return text:lower():find("fishing pole") ~= nil
+end
+
+-- a lure remembered for a weapon, before 2.23 when the pole had no memory of its own: moved to the
+-- pole's, unless it has one already
+function BR.MoveLure(slot)
+    local eg = OpcowsBuffReminderDB.Enchants[slot]
+    local last = eg and eg.last
+    if type(last) ~= "table" or not last.item or not BR.LureItem(last.item) then return end
+    if eg.fishing == nil then eg.fishing = { item = last.item } end
+    eg.last = nil
+    Debug(("%s: moved lure %d to the fishing pole"):format(ENCHANT_NAMES[slot], last.item))
+end
+
 -- an enchant and a cast close enough together are what you put on that hand
 local function MatchEnchant()
     local now = GetTime()
@@ -1196,9 +1242,10 @@ local function MatchEnchant()
             end
         end
         if match then
-            OpcowsBuffReminderDB.Enchants[slot].last = { item = match.item, spell = match.spell }
-            Debug(("%s: remembered %s %d"):format(ENCHANT_NAMES[slot], match.item and "item" or "spell",
-                match.item or match.spell))
+            local key = BR.EnchantKey(slot)
+            OpcowsBuffReminderDB.Enchants[slot][key] = { item = match.item, spell = match.spell }
+            Debug(("%s: remembered %s %d%s"):format(ENCHANT_NAMES[slot], match.item and "item" or "spell",
+                match.item or match.spell, key == "fishing" and " for the fishing pole" or ""))
             enchantAt[slot] = nil
         elseif now - at > ENCHANT_EARLY then
             -- a later cast can't be what put it on
@@ -1513,7 +1560,7 @@ end
 
 -- the name of what you last put on a hand, nil for nothing remembered
 function BR.EnchantLastName(slot)
-    local last = OpcowsBuffReminderDB.Enchants[slot].last
+    local last = OpcowsBuffReminderDB.Enchants[slot][BR.EnchantKey(slot)]
     if type(last) ~= "table" then return nil end
     local ok, name
     if last.item then
@@ -1533,7 +1580,7 @@ end
 -- when the hand's showcount is on. Returns text, r, g, b, or nil for no mark.
 function BR.EnchantMark(slot)
     local eg = OpcowsBuffReminderDB.Enchants[slot]
-    local last = eg.last
+    local last = eg[BR.EnchantKey(slot)]
     local click = OpcowsBuffReminderDB.Options.clicktocast and eg.click ~= "off" and not BR.status.combat
     if not (click or eg.showcount) then return nil end
     if type(last) ~= "table" then
@@ -1554,9 +1601,13 @@ end
 -- why a hand's enchant icon can't be clicked, nil when it can
 function BR.EnchantClickProblem(slot)
     local eg = OpcowsBuffReminderDB.Enchants[slot]
-    local last = eg.last
+    local key = BR.EnchantKey(slot)
+    local last = eg[key]
     if not OpcowsBuffReminderDB.Options.clicktocast then return "Click to cast is off on the Options tab." end
     if eg.click == "off" then return "Click to apply is off for this hand on the Buff groups tab." end
+    if type(last) ~= "table" and key == "fishing" then
+        return "Nothing remembered for the fishing pole yet. Put a lure on it out of combat and it will be."
+    end
     if type(last) ~= "table" then
         return "Nothing remembered yet. Put a poison, oil, stone or imbue on this hand out of combat and it will be."
     end
@@ -1575,13 +1626,14 @@ end
 -- name }, with label its name. An item needs to be in your bags and a spell to be yours.
 function BR.EnchantAction(slot)
     local eg = OpcowsBuffReminderDB.Enchants[slot]
-    local last = eg.last
+    local key = BR.EnchantKey(slot)
+    local last = eg[key]
     if not OpcowsBuffReminderDB.Options.clicktocast or eg.click == "off" or type(last) ~= "table" then return nil end
     local name = BR.EnchantLastName(slot)
     if last.item then
         -- remembered wrongly before 2.22, ex: food: forgotten instead of used
         if not BR.WeaponItem(last.item) then
-            eg.last = nil
+            eg[key] = nil
             return nil
         end
         local count = (C_Item and C_Item.GetItemCount or GetItemCount)(last.item)
@@ -4150,6 +4202,9 @@ function BR.SanityCheck()
         -- clicking uses what you last put on the hand
         if eg.click ~= "off" then eg.click = "auto" end
         if type(eg.showcount) ~= "boolean" then eg.showcount = false end
+        -- a fishing pole's lure, new in 2.23: an item only
+        local lure = eg.fishing
+        if type(lure) ~= "table" or not Num(lure.item) or not BR.WeaponItem(lure.item) then eg.fishing = nil end
         local last = eg.last
         if type(last) ~= "table" or not (Num(last.item) or Num(last.spell)) then eg.last = nil end
         -- before 2.15 any spellbook spell cast just before an enchant showed up was remembered
